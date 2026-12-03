@@ -1,0 +1,45 @@
+stages:
+  - test
+  - container_test
+  - build
+
+variables:
+  DOCKER_HOST: "tcp://docker:2375"
+  DOCKER_TLS_CERTDIR: ""
+
+
+test:
+  stage: test
+  image: python:3.12-slim
+  script:
+    - pip install --no-cache-dir -r requirements.txt pytest
+    - python -m pytest -q
+
+container-http-test:
+  stage: container_test
+  image: docker:27-cli
+  services:
+    - name: docker:27-dind
+      alias: docker
+  script:
+    - docker build -t screening-coordinator:test .
+    - docker network create screening-test
+    - docker run -d --name screening-coordinator --network screening-test -e AMOUNT_SERVICE_URL=http://not-used -e BLOCKLIST_SERVICE_URL=http://not-used -e VELOCITY_SERVICE_URL=http://not-used -e CARD_TOTAL_SERVICE_URL=http://not-used screening-coordinator:test
+    - for i in $(seq 1 20); do docker run --rm --network screening-test curlimages/curl:8.10.1 -fsS http://screening-coordinator:8070/health && break || sleep 1; done
+    - STATUS=$(docker run --rm --network screening-test curlimages/curl:8.10.1 -sS -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' -d '{}' http://screening-coordinator:8070/screen)
+    - test "$STATUS" = "400"
+    - docker rm -f screening-coordinator
+
+build-image:
+  stage: build
+  image: docker:27-cli
+  services:
+    - name: docker:27-dind
+      alias: docker
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+  script:
+    - echo "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
+    - docker build -t "$CI_REGISTRY_IMAGE:$CI_COMMIT_SHORT_SHA" -t "$CI_REGISTRY_IMAGE:latest" .
+    - docker push "$CI_REGISTRY_IMAGE:$CI_COMMIT_SHORT_SHA"
+    - docker push "$CI_REGISTRY_IMAGE:latest"
